@@ -68,6 +68,30 @@ packager/     平台应用包构建（x86）
 - 打包时在 stage 目录中用 `npm install --omit=dev --no-package-lock` 安装生产依赖并打入包内（目标机无法联网）；这是打包脚本的内部行为，不影响项目使用 pnpm。
 - `packager/*/build/` 是构建产物，已被忽略，不要提交。
 
+## Git 规则
+
+- 业务仓库的修改必须在 `/workspace/projects` 下的独立 Git worktree 中进行；开始或恢复任务时核验项目、工作区、分支及 HEAD，同一工作区同时仅允许一个写入者。
+- 分支命名遵循 `docs/rules/conventional-branch.md`，例如 `feat/issue-123-short-name`、`fix/issue-123-short-name`、`chore/update-agent-rules`。
+- 提交信息遵循 `docs/rules/conventional-commit.md`，例如 `docs(agents): update agent rules`。
+- 本地仓库操作和普通分支推送使用 `git`。GitLab issue、note、label、MR 创建和 MR 更新使用 `glab`。
+- 未经明确批准，不运行破坏性 Git 命令，例如 `git reset --hard`、`git checkout -- path/to/file` 或强推。
+- 禁止直接推送到 `main`，禁止 `git push --force`。
+- 只有仓库通常跟踪生成文件时，才提交生成文件。
+- AI 创建的 commit message 末尾必须包含 trailers，按实际使用的 AI 助手和模型填写，例如：
+
+  ```text
+  Co-Authored-By: <assistant-name> <noreply@example.com>
+  LLM-Model: <model-name>
+  ```
+
+- AI 创建的 GitLab 评论、Issue note 和 MR 描述末尾必须包含：
+
+  ```text
+  ---
+  Co-Authored-By: <实际 AI 工具名称> <对应工具邮箱>
+  LLM-Model: <实际模型名称>
+  ```
+
 ## 代码约定
 
 - 源码注释、日志、提示词、文档使用中文；文件统一 UTF-8。注意 Windows 终端可能显示乱码，不代表文件损坏；编辑时务必保持 UTF-8，不要用会改变编码的方式重写文件。
