@@ -15,7 +15,8 @@ src/
     shape/          create_display_* / create_symbol_*
     feature/        add_feature_*、add_event_definition、set_display_script、set_pipe_script、set_symbol_attr_function
     edit/           update_element / delete_element / find_elements
-    batch/          clone_element_grid / bulk_apply_feature / copy_features / import_point_table / group_elements / ungroup_elements
+    batch/          clone_element_grid / bulk_apply_feature / copy_features / import_point_table / group_elements / ungroup_elements，
+                    以及批量图元工具 create_elements / update_elements / delete_elements（图纸与图符通用，见下文）
     layout/         align_elements / distribute_elements / set_z_order / fit_to_canvas
     page/           set_page_property / declare_page_params
     inspect/        lint_display / list_features / remove_feature / update_feature / get_element_detail / check_feature_conditions / test_script
@@ -30,6 +31,18 @@ src/
 ## 分类说明
 
 分类即 `SkillMeta.category`（plan / shape / feature / edit / batch / layout / page / inspect / assembly）。脚本类工具保持 `feature`，随动态特性在特性阶段下发。`phases` / `keywords` / `core` 是 `agent/tool-routing.ts` 的路由依据，`audience` 决定是否对 MCP 暴露（`'agent'` 仅内部循环使用，缺省 `'all'`）。
+
+## 批量图元工具
+
+`batch/element-batch.ts` 实现 `create_elements` / `update_elements` / `delete_elements`，内部 Agent 与 MCP 通用：
+
+- `create_elements` 逐项翻译为单个 `create_display_*` / `create_symbol_*` 调用并直接复用其 handler（构建、校验、推送一致）；`defaults` 按 type 提供公共参数，`batchId` 防止重试时重复创建（缓存存于 `SessionState.batchResults`，内部 Agent 重试回滚时一并恢复）。单次最多 200 项，部分失败不影响其余项。
+- 线条统一为 `type: 'line'`，由调用方按原图外观填写 `appearance`：`flat` → 直线 / 折线（多点线需要虚线或箭头时拆成多段直线），`tube` → 管道。服务端不按语义改写类型；按图还原时创建了管道，结果附带核对提示（单个 `create_display_pipe` 同样附带）。
+- meta：`create_elements` 归入 `shape`，始终下发；`update_elements` / `delete_elements` 归入 `edit`，随编辑类工具下发。
+
+## 按图还原检查
+
+`core/session.ts` 的 `enableImageReproduction` 锁定画布并写入 `SessionState.sourceImage`；之后 `executeToolCall` 对每次调用统一执行 `guardImageFidelity`（拒绝自动排版、锁定画布尺寸、组装只用工作区图元），内部 Agent 与 MCP 不再各自检查。
 
 ## ToolModule
 

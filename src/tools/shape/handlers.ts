@@ -88,8 +88,14 @@ export function handleCreateDisplayElement({ name, args, session, onStep, emit }
   onStep(step)
   emitElements(session, emit, [element])
 
+  // 按图还原时创建了管道：附带外观核对提示（不拦截、不改写，由调用方按原图自行判断）
+  if (elementType === 'Pipeline' && session.sourceImage) {
+    return JSON.stringify({ success: true, element, hint: PIPE_REVIEW_HINT })
+  }
   return JSON.stringify(element)
 }
+
+export const PIPE_REVIEW_HINT = '已按管道（Pipeline）创建：管道是横截面有立体明暗/高光的管状外观。请核对原图中这条线确实如此；若原图只是单色、无明暗的线（即使表示管路、线较粗），应改为连接线：用 delete_elements 删除后，用 create_elements 以 type="line"、appearance="flat" 重建。'
 
 // 图符图元创建工具（create_symbol_*）
 export function handleCreateSymbolElement({ name, args, session, onStep, emit }: ToolExecContext): string {

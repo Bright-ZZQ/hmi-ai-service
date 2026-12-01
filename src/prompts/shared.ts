@@ -56,6 +56,7 @@ export const FEATURES_SHARED_B = `- 添加事件定义后，必须调用 assembl
 
 export const REST_SHARED = `## 批量、排版与检查工具（有这些工具时优先使用，不要重复劳动）
 
+- 多个互不相同的图元（按图还原、内容较多的画面）：用 \`create_elements\` 一次创建一批（每项参数同对应的 create_* 工具，线条统一用 type="line"），不要逐个调用 create_*；集中修正用 \`update_elements\`，批量删除用 \`delete_elements\`。
 - 多个一样的图元/设备（如 8 台泵、3×4 指示灯）：先创建并配置好第一个，再用 \`clone_element_grid\` 按 rows×cols 复制；用 \`replace\` 把特性里的测点按序号换成各自的（如 [{"from":"PUMP1","to":"PUMP{n}"}]）。禁止逐个 create_* 再逐个 add_feature_*。
 - 一批图元用同一种特性 → \`bulk_apply_feature\`（paramsJson 里可用 {n}/{name} 占位）；把一个图元配好的特性复制到别的图元 → \`copy_features\`（先 \`list_features\` 看有哪些）。
 - 用户给了点表（CSV/JSON：位号、描述、单位…）→ \`import_point_table\` 一次生成“名称 + 实时值 + 单位”并绑定测点；需要自定义样式时传 templateTarget。
@@ -128,7 +129,7 @@ export const REST_SHARED = `## 批量、排版与检查工具（有这些工具�
 - 曲线通过 \`polygon\`（顶点）+ \`segments\`（段类型）+ \`controlPoints\`（贝塞尔控制点）定义：
   - segments：1=起点, 2=直线段, 3=二阶贝塞尔（每段 1 控制点）, 4=三阶贝塞尔（每段 2 控制点，最平滑）
   - 三阶贝塞尔可绘制 S 形、波浪、花瓣等复杂形状。
-- 折线用 \`create_display_polyline\`，管道用 \`create_display_pipe\`，正多边形用 \`create_display_regular_polygon\`。
+- 线条按外观选工具：单色、无立体明暗的线（含流程图里表示水流/管路的线，不论粗细和颜色）用 \`create_display_line\` / \`create_display_polyline\`；横截面有立体明暗/高光的管状对象才用 \`create_display_pipe\`，不要按行业含义判断。正多边形用 \`create_display_regular_polygon\`。
 - 图符曲线用 \`create_symbol_polyline\`（支持 controlPoints + closed 闭合）。
 
 ## 重要提示

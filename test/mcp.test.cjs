@@ -160,6 +160,40 @@ describe('MCP 图片复刻', () => {
       assert.equal(document.pageProperty.pageWidth, 2000)
     }
   })
+
+  it('开启按图还原时返回下一步建议；create_elements 按外观建线并对管道附带核对提示', async () => {
+    const client = await connect('display')
+    const begun = await callJson(client, 'begin_session', { sourceImage })
+    assert.match(begun.nextStep, /create_elements/)
+    assert.match(begun.nextStep, /appearance/)
+
+    const created = await call(client, 'create_elements', {
+      elements: [
+        { type: 'rect', x: 0, y: 0, width: 100, height: 60, name: '水箱' },
+        { type: 'line', appearance: 'flat', points: [[100, 30], [300, 30], [300, 200]], lineWidth: 6, name: '出水' },
+        { type: 'line', appearance: 'tube', points: [[0, 300], [400, 300]], name: '主管' },
+      ],
+    })
+    assert.ok(!created.isError, created.text)
+    const result = JSON.parse(created.text)
+    assert.deepEqual(result.byType, { Rectangle: 1, Polyline: 1, Pipeline: 1 })
+    assert.match(result.hint, /1 条管道/)
+
+    const removed = await callJson(client, 'delete_elements', { targets: ['主管'] })
+    assert.equal(removed.deleted, 1)
+    const { document } = await callJson(client, 'assemble_display', { pageName: '批量' })
+    assert.deepEqual(document.elements.map(el => el.type), ['Rectangle', 'Polyline'])
+
+    const plain = await callJson(client, 'begin_session', {})
+    assert.equal(plain.nextStep, undefined)
+  })
+
+  it('图纸与图符入口都暴露批量图元工具', async () => {
+    for (const type of ['display', 'symbol']) {
+      const names = (await (await connect(type)).listTools()).tools.map(tool => tool.name)
+      for (const name of ['create_elements', 'update_elements', 'delete_elements']) assert.ok(names.includes(name), `${type} 缺少 ${name}`)
+    }
+  })
 })
 
 describe('MCP 绘制会话', () => {

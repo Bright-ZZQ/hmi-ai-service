@@ -39,6 +39,10 @@ export interface SessionState {
   zOrderOps: ZOrderOp[]
   /** 按图还原时，全幅遮罩也按创建顺序叠放，不推断为背景。 */
   preserveCreationOrder?: boolean
+  /** 按图还原的参考图尺寸；设置后每次工具调用都经过按图还原检查（executeToolCall 统一执行） */
+  sourceImage?: { width: number, height: number }
+  /** create_elements 的 batchId → 上次结果，重试同一批次时直接返回，不重复创建 */
+  batchResults?: Record<string, string>
   /** 目标不明确时向用户的提问，设置后本轮结束 */
   question?: AgentQuestion
   /** 流式绘制用的画布信息；最终以 assemble 结果为准 */
@@ -107,6 +111,35 @@ export function emitElements(
     isBackground: session.editorType === 'display'
       && elements.every(el => isBackgroundElement(el, session.canvas.pageWidth, session.canvas.pageHeight)),
   })
+}
+
+/**
+ * 把一批新建图元切成若干下发批次，避免前端一次收到成百上千个事件或单批过大而卡死。
+ * 组合与其子图元（子图元紧随组合之后）不拆开；全画布底板单独成批，保证前端仍能识别并下沉。
+ */
+export function splitElementBatches(session: SessionState, elements: Rec[], batchSize: number): Rec[][] {
+  const size = Math.max(1, Math.floor(batchSize))
+  const ids = new Set(elements.map(getElementKey).filter(Boolean))
+  const isRoot = (el: Rec) => typeof el.pId !== 'string' || !ids.has(el.pId)
+  const isBackground = (el: Rec) => session.editorType === 'display'
+    && isBackgroundElement(el, session.canvas.pageWidth, session.canvas.pageHeight)
+
+  const batches: Rec[][] = []
+  let current: Rec[] = []
+  let currentBackground = false
+  for (const element of elements) {
+    if (isRoot(element)) {
+      const background = isBackground(element)
+      if (current.length > 0 && (current.length >= size || background !== currentBackground)) {
+        batches.push(current)
+        current = []
+      }
+      if (current.length === 0) currentBackground = background
+    }
+    current.push(element)
+  }
+  if (current.length > 0) batches.push(current)
+  return batches
 }
 
 export function toStringList(value: unknown): string[] {

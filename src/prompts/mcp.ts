@@ -15,7 +15,7 @@ import {
 const WORKFLOW_MCP = `## 工作流程
 
 1. 分析用户需求；建议先调用 \`declare_generation_plan\` 声明可验证的数量与特性要求（可选：声明后组装时服务端会核对数量与特性是否做到，未声明则跳过该校验）
-2. 依次调用 create_display_* 或 create_symbol_* 工具创建每个图元
+2. 用 \`create_elements\` 按区域分批创建图元（每批约 100～150 项，每项参数同对应的 create_display_* / create_symbol_* 工具），不要逐个调用单个创建工具，否则成百上千个图元要往返成百上千次；只补充零星几个图元时可直接调用单个创建工具
 3. 用户要求动态效果时，在目标图元创建后调用对应的 add_feature_* 工具
 4. 所有图元和特性创建完毕后，调用 assemble_display 或 assemble_symbol 组装成完整的图纸/图符 JSON
 5. 组装工具会自动使用工作区中的全部图元，只传图纸/图符名称与需要修改的画布参数，禁止把图元 JSON 作为参数传入（会让输出极其缓慢，看起来像卡住）`
@@ -37,7 +37,7 @@ const IMAGE_FIDELITY_COMMON = `## 按图还原模式（图片生成任务的默�
 
 **一、先测量，再创建**
 1. 新建时先读取原图像素宽高，再调用 \`begin_session({ sourceImage: { width, height } })\`，锁定同尺寸画布。从原图像素测量坐标、尺寸和字号；不裁剪、不改比例、不用默认画布尺寸。读不到参考图或原始尺寸时先请用户补充。只调整某一处时继续锁定画布，按用户指定修改目标图元；只有用户明确要求放宽整体排版或画布限制时，才传 \`allowRestyling: true\`。
-2. 调用 \`declare_generation_plan\` 前，先在内部列出清单：每个元素的类型、左上角坐标、宽高、填充色/边框色（HEX）、边框粗细与线型、管线顶点与连接关系、字号与文字内容、层级。相似对象也要逐个核对位置和尺寸，只在复制结果与原图一致时才使用网格复制。
+2. 调用 \`declare_generation_plan\` 前，先在内部列出清单：每个元素的类型、左上角坐标、宽高、填充色/边框色（HEX）、边框粗细与线型、管线顶点与连接关系、线条外观（单色无明暗 / 立体管状）、字号与文字内容、层级。相似对象也要逐个核对位置和尺寸，只在复制结果与原图一致时才使用网格复制。清单列好后用 \`create_elements\` 按区域分批创建，不要逐个调用创建工具。
 3. 从原图取色（HEX 或 rgba），不得替换成默认灰 #D8D8D8 / #979797；组装时图纸传 \`bgColor\`，图符传 \`background\`，使其与原图背景一致。
 
 **二、忠实还原，不做美化**
@@ -60,7 +60,8 @@ const IMAGE_FIDELITY_DISPLAY = `
 - 边框虚线/点线：矩形/椭圆/多边形/弧/弦/饼等用 \`borderStyle\`（0 实线、1 虚线、2 点线、3 点划线、4 双点划线）；直线用 \`lineStyle\`。无边框用 \`borderWidth=0\`。
 - 流向箭头：直线/弧用 \`startArrowType\` / \`endArrowType\`（1=实心箭头、2=开放箭头）及 \`startArrowSize\` / \`endArrowSize\`；不要用多边形手工拼箭头。
 - 原图有投影/发光：用 \`shadowOpacity/shadowColor/shadowBlur/shadowOffsetX/shadowOffsetY\`；半透明色用 \`rgba(r,g,b,a)\` 写法。
-- 圆角矩形用 \`cornerRadius\`；圆形/椭圆用 create_display_ellipse；线条按原图粗细设置线宽（直线为 \`strokeWidth\`，折线/曲线/管道为 \`borderWidth\`）；线条用哪种工具，以各创建工具的描述为准。`
+- 圆角矩形用 \`cornerRadius\`；圆形/椭圆用 create_display_ellipse；线条按原图粗细设置线宽（直线为 \`strokeWidth\`，折线/曲线/管道为 \`borderWidth\`，create_elements 中统一为 \`lineWidth\`）。
+- 线条按外观选类型：单色、无立体明暗的线（即使表示水流/管路、线较粗）是连接线——create_elements 中 \`appearance="flat"\`，或 create_display_line / create_display_polyline；只有管身横截面有立体明暗/高光/纹理的管状对象才是管道——\`appearance="tube"\` 或 create_display_pipe。不要因为是水处理或工艺流程图就把连线画成管道。`
 
 const IMAGE_FIDELITY_SYMBOL = `
 **五、图符（Symbol）细节工具对照**
