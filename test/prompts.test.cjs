@@ -53,6 +53,8 @@ describe('系统提示词', () => {
       assert.ok(text.indexOf('按图还原模式') < text.indexOf('## 布局指南'))
     }
     assert.ok(display.includes('endArrowType') && display.includes('borderStyle'))
+    assert.ok(display.includes('appearance="flat"') && display.includes('不要因为是水处理或工艺流程图就把连线画成管道'))
+    for (const text of [display, symbol]) assert.ok(text.includes('create_elements'))
     assert.ok(!display.includes('图符（Symbol）细节工具对照'))
     assert.ok(symbol.includes('图符（Symbol）细节工具对照'))
     assert.ok(!symbol.includes('图纸（Display）细节工具对照'))

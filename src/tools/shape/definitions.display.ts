@@ -134,8 +134,8 @@ export const CREATE_DISPLAY_LINE: SkillRegistryEntry = {
     type: 'function',
     function: {
       name: 'create_display_line',
-      description: `创建图纸直线图元（Line）：两点之间的普通细线，可设线宽、线型（实线/虚线/点线）和端点箭头。
-适用于各类细线：连接线、工艺连线（含流程图里的细线，不论颜色）、引线、分割线、虚线框边、箭头线等，线外观简洁、无纹理，是画线条的默认选择。需要多段转折的连线用 create_display_polyline。返回完整的 elements 格式 JSON 对象。`,
+      description: `创建图纸直线图元（Line）：两点之间的线条，外观为单色、无立体明暗，可设线宽、线型（实线/虚线/点线）和端点箭头。
+适用于各类外观为单色、无明暗的线：连接线、工艺连线（流程图里表示水流/管路的单色线也属于此类，不论粗细和颜色，线粗只需调大 strokeWidth）、引线、分割线、虚线框边、箭头线等，是画线条的默认选择。需要多段转折的连线用 create_display_polyline。横截面有立体明暗/高光的管状对象才用 create_display_pipe。返回完整的 elements 格式 JSON 对象。`,
       parameters: {
         type: 'object',
         properties: {
@@ -377,10 +377,10 @@ export const CREATE_DISPLAY_PIPE: SkillRegistryEntry = {
     type: 'function',
     function: {
       name: 'create_display_pipe',
-      description: `创建图纸管道图元（Pipeline）：外观是较粗、带纹路的管状对象（管径 borderWidth 默认 10），通过路径顶点数组定义走向，
+      description: `创建图纸管道图元（Pipeline）：外观是有立体感的管状对象——管身横截面有明暗过渡（如中间亮、两侧暗，或带高光条/纹理），管径 borderWidth 默认 10。通过路径顶点数组定义走向，
 可挂流动动画（add_feature_dash_flow）和管道流动脚本（set_pipe_script），这些只有管道才支持。
-不是“线”的替代品：画细线（包括流程图里的工艺连线）请用 create_display_line / create_display_polyline，不要用本工具。
-仅当用户明确要求“管道”外观或管道流动效果时才使用。
+选型只看外观：横截面有立体明暗/高光/纹理才用本工具；单色、无明暗的线条（无论粗细、颜色）用 create_display_line / create_display_polyline。不要按行业含义判断——流程图里表示水流、管路的单色线仍是连接线。
+按图还原时以原图外观为准；非按图生成时，用户要求管道外观或管道流动效果时使用。
 含 lineCap（端点样式）和 lineJoin（连接点样式）字段。返回完整的 elements 格式 JSON 对象，type 为 "Pipeline"。`,
       parameters: {
         type: 'object',
@@ -421,7 +421,7 @@ export const CREATE_DISPLAY_POLYLINE: SkillRegistryEntry = {
       name: 'create_display_polyline',
       description: `创建图纸折线图元（Polyline）。通过顶点坐标数组定义折线形状，close 固定为 false。
 与多边形（Polygon）的区别是折线不闭合。
-适用于多段转折的细线：连接线、工艺连线（含流程图里的细线，不论颜色）、引线、示意线等（可设线宽、线型），外观简洁、无纹理，是画折线的默认选择。返回完整的 elements 格式 JSON 对象，type 为 "Polyline"。`,
+适用于外观为单色、无立体明暗的多段转折线：连接线、工艺连线（流程图里表示水流/管路的单色线也属于此类，不论粗细和颜色，线粗只需调大 borderWidth）、引线、示意线等，是画折线的默认选择。横截面有立体明暗/高光的管状对象才用 create_display_pipe。返回完整的 elements 格式 JSON 对象，type 为 "Polyline"。`,
       parameters: {
         type: 'object',
         properties: {

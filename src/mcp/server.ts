@@ -113,6 +113,12 @@ const EXPORT_RESULT_TOOL: Tool = {
 
 const ASSEMBLE_HINT = '\n【MCP】组装成功后如需继续生成另一张，必须先调用 begin_session，否则新图元会叠加到当前这张上。'
 
+// 工具结果一定会被模型读到，而部分客户端不会转交 server instructions
+const REPRODUCE_NEXT_STEP: Record<EditorType, string> = {
+  display: '先对照原图在内部列出元素清单，再按区域用 create_elements 分批创建（每批约 100～150 项），不要逐个调用 create_display_*。线条按外观填 appearance：单色、无立体明暗的线（含流程图里表示管路的线，不论粗细）为 flat，横截面有立体明暗/高光的管状对象才是 tube；不要按行业含义判断。',
+  symbol: '先对照原图在内部列出元素清单，再按区域用 create_elements 分批创建（每批约 100～150 项），不要逐个调用 create_symbol_*。',
+}
+
 function toMcpTool(definition: ReturnType<typeof getToolsForType>[number]): Tool {
   const { name, description, parameters } = definition.function
   return {
@@ -209,6 +215,7 @@ export function createHmiMcpServer(options: HmiMcpServerOptions): Server {
       session.canvas.pageWidth = sourceImage.width
       session.canvas.pageHeight = sourceImage.height
       session.preserveCreationOrder = true
+      session.sourceImage = { width: sourceImage.width, height: sourceImage.height }
     }
     currentExported = false
     return jsonResult({
@@ -217,6 +224,7 @@ export function createHmiMcpServer(options: HmiMcpServerOptions): Server {
       reproduceImage: Boolean(sourceImage),
       elementCount: session.workingElements.length,
       pendingExportCount: pendingFiles.length,
+      ...(sourceImage ? { nextStep: REPRODUCE_NEXT_STEP[editorType] } : {}),
     })
   }
 
