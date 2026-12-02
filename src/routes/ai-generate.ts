@@ -2,12 +2,15 @@
  * AI Generate SSE 路由
  *
  * POST /api/ai/generate
- * Body: { prompt: string, editorType: 'display' | 'symbol' }
+ * Body: { prompt: string, editorType: 'display' | 'symbol', history?, currentJson?, images? }
+ * images：参考图数组，元素为 data URL / http(s) 地址字符串，或 { url | dataUrl, width?, height? }；也兼容单图字段 image: { dataUrl, width, height }。传入后按图还原
  * Response: SSE 流 (text/event-stream)
  */
 import { randomUUID } from 'node:crypto'
 import { Router, Request, Response } from 'express'
 import { runAgentLoop } from '../agent/agent-service'
+import { normalizeImages } from '../agent/user-content'
+import { DEFAULT_IMAGE_PROMPT } from '../prompts'
 import { loadConfig } from '../config'
 import type { EditorType, SSEEvent, AgentResult, ConversationMessage } from '../types'
 
@@ -15,15 +18,24 @@ import type { EditorType, SSEEvent, AgentResult, ConversationMessage } from '../
 const router: Router = Router()
 
 router.post('/ai/generate', async (req: Request, res: Response) => {
-  const { prompt, editorType, history, currentJson } = req.body as {
+  const { prompt: rawPrompt, editorType, history, currentJson, images: rawImages, image: rawImage } = req.body as {
     prompt?: string
     editorType?: EditorType
     history?: ConversationMessage[]
     currentJson?: Record<string, unknown>
+    images?: unknown
+    image?: unknown
   }
+  // 兼容单图字段 image: { dataUrl, width, height }
+  const images = normalizeImages(Array.isArray(rawImages) ? rawImages : rawImage ? [rawImage] : [])
+  console.log(`[AiGenerate] editorType=${editorType} promptLen=${typeof rawPrompt === 'string' ? rawPrompt.length : 0} images=${images.length} bodyKeys=${Object.keys(req.body ?? {}).join(',')}`)
+  // 只传参考图时给一个默认指令
+  const prompt = typeof rawPrompt === 'string' && rawPrompt.trim()
+    ? rawPrompt
+    : images.length > 0 ? DEFAULT_IMAGE_PROMPT : undefined
 
   // 参数验证
-  if (!prompt || typeof prompt !== 'string') {
+  if (!prompt) {
     res.status(400).json({ error: '缺少 prompt 参数' })
     return
   }
@@ -83,6 +95,7 @@ router.post('/ai/generate', async (req: Request, res: Response) => {
               namespace: req.header('namespace') || undefined,
             }
           : undefined,
+        images,
       },
     )
 

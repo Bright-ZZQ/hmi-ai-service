@@ -16,7 +16,8 @@
 import { narrowToolsForRound, selectTools } from './tool-routing'
 import { ThinkingDigest } from './thinking-digest'
 import { generatePlanPreview } from './plan-preview'
-import { buildLoopSystemPrompt } from '../prompts'
+import { buildImageRecreatePrompt, buildLoopSystemPrompt } from '../prompts'
+import { buildUserContent } from './user-content'
 import {
   compactToolResult,
   createSession,
@@ -59,9 +60,12 @@ export async function runAgentLoop(
 ): Promise<AgentResult> {
   const session = createSession(editorType, context.currentJson)
   // 按需下发：按用户意图筛选工具子集，静态需求省去动态特性工具、首轮省去编辑工具
+  const images = context.images ?? []
+  const hasImage = images.length > 0
   const tools = selectTools(editorType, {
     prompt,
     isEditing: Boolean(context.currentJson),
+    hasImage,
   })
   const maxRetries = config.maxRetries
   const validateFinalOutput = (json: unknown) => validateSessionOutput(session, json, { requirePlan: true })
@@ -151,7 +155,10 @@ export async function runAgentLoop(
       content: `这是画布上已有的当前${editorType === 'symbol' ? '图符' : '图纸'} JSON。服务端已将其中图元载入工作区，请保留已有内容，仅按用户要求增量新增/修改/删除，并最终组装完整结果：\n${JSON.stringify(context.currentJson)}`,
     })
   }
-  messages.push(...history, { role: 'user', content: prompt })
+  if (hasImage) {
+    messages.push({ role: 'system', content: buildImageRecreatePrompt(editorType, images) })
+  }
+  messages.push(...history, { role: 'user', content: buildUserContent(prompt, images) })
 
   // 方案预览：几秒内先把整体方案流式展示给用户，并交给主流程作为已确定的方案
   let previewStreamed = false
@@ -175,6 +182,8 @@ export async function runAgentLoop(
   const MAX_LENGTH_RETRIES = 2
   let lastValidationErrors = ''
   let announcedRetries = -1
+  // 模型只写文字不调工具时，下一轮强制必须调用工具
+  let forceToolRound = false
   // === Agent Loop ===
   while (retries <= maxRetries) {
     // 进度通知：只在首轮和每次修正时提示，普通工具轮次不重复刷屏
@@ -261,7 +270,14 @@ export async function runAgentLoop(
       plannedFeatureTools: session.generationPlan?.requiredFeatureTools,
     })
     const roundStartedAt = Date.now()
-    const { response, retryCount, elapsedMs } = await callModel(lengthRetries > 0, callConfig, messages, roundTools, onSSEEvent, dispatch)
+    let modelCall = await callModel(lengthRetries > 0, callConfig, messages, roundTools, onSSEEvent, dispatch, forceToolRound ? 'required' : 'auto')
+    // 网关不支持 tool_choice=required 时退回 auto，不能因此让整次生成失败
+    if (!modelCall.response && forceToolRound) {
+      modelMs += modelCall.elapsedMs
+      modelCall = await callModel(lengthRetries > 0, callConfig, messages, roundTools, onSSEEvent, dispatch, 'auto')
+    }
+    forceToolRound = false
+    const { response, retryCount, elapsedMs } = modelCall
     modelMs += Math.max(0, elapsedMs - streamToolMs)
     rounds++
     emitMetrics()
@@ -439,11 +455,15 @@ export async function runAgentLoop(
       const assembledFromText = await finishWithAutoAssemble()
       if (assembledFromText) return assembledFromText
 
-      // 已执行过工具却只回了一段文字（如复述计划）：催促继续调用工具，而不是直接判失败
-      if (toolCalls > 0 && retries < maxRetries) {
+      // 已执行过工具却只回了一段文字（如复述计划）：催促继续调用工具，而不是直接判失败；
+      // 按图还原的首轮模型常只写完“关键分析”就停下，同样催促
+      if ((toolCalls > 0 || hasImage) && retries < maxRetries) {
         retries++
-        const errMsg = `你只输出了文字，没有调用工具。请不要复述计划，直接调用工具继续完成任务并调用 assemble 工具输出完整结果。${lastValidationErrors ? `\n上一次校验未通过的原因：\n${lastValidationErrors}` : ''}`
+        const errMsg = toolCalls > 0
+          ? `你只输出了文字，没有调用工具。请不要复述计划，直接调用工具继续完成任务并调用 assemble 工具输出完整结果。${lastValidationErrors ? `\n上一次校验未通过的原因：\n${lastValidationErrors}` : ''}`
+          : '你只输出了分析文字，还没有调用任何工具。不要再解释：现在立即调用 declare_generation_plan，随后用 create_elements 分批创建图元，最后调用 assemble 工具输出完整结果。如果参考图确实无法辨认，才用 ask_user 提问。'
         messages.push({ role: 'user', content: errMsg })
+        forceToolRound = true
         onSSEEvent({ type: 'error', content: errMsg, retry: true })
         session.steps.push({ type: 'retry', content: '模型仅返回文字，已催促继续调用工具', timestamp: Date.now() })
         continue
@@ -479,7 +499,8 @@ export async function runAgentLoop(
 
     retries++
     // 空回复（常见于推理模型思考耗尽输出额度）：催促其直接行动，否则下一轮仍会原样空转
-    if (toolCalls > 0) {
+    if (toolCalls > 0 || hasImage) {
+      forceToolRound = true
       messages.push({
         role: 'user',
         content: '你上一轮没有输出任何内容。请减少思考、直接行动：若图元尚未创建完毕，继续调用 create_* / add_feature_* 工具；若已全部完成，立即调用 assemble 工具输出完整结果。',
@@ -596,6 +617,7 @@ async function callModel(
   tools: unknown[],
   onSSEEvent: (event: SSEEvent) => void,
   dispatch?: StreamDispatch,
+  toolChoice: 'auto' | 'required' = 'auto',
 ): Promise<ModelCallResult> {
   const maxRetries = config.modelApiMaxRetries
   let elapsedMs = 0
@@ -634,7 +656,7 @@ async function callModel(
 
       if (tools.length > 0) {
         body.tools = tools
-        body.tool_choice = 'auto'
+        body.tool_choice = toolChoice
       }
       // 网关/模型专有参数（如 DeepSeek 的 thinking）；思考超额重试时再叠加 fallbackBody（如关闭思考）
       Object.assign(body, config.extraBody, reduceThinking ? config.fallbackBody : undefined)

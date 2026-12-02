@@ -23,8 +23,22 @@ export interface ModelPointApiConfig {
   namespace?: string
 }
 
+/** 用户上传的参考图：data URL 或 http(s) 地址；宽高可选，仅作为提示交给模型 */
+export interface ReferenceImage {
+  url: string
+  width?: number
+  height?: number
+}
+
+/** 多模态消息内容片段（OpenAI 兼容） */
+export type MessageContentPart =
+  | { type: 'text', text: string }
+  | { type: 'image_url', image_url: { url: string } }
+
 export interface AgentContext {
   history?: ConversationMessage[]
+  /** 参考图：存在时按图还原，图片只随本轮用户消息发送，不进入历史 */
+  images?: ReferenceImage[]
   currentJson?: Record<string, unknown>
   modelPointApi?: ModelPointApiConfig
 }
@@ -89,7 +103,7 @@ export interface SkillRegistryEntry {
 /** Agent 循环中的消息类型 (兼容 OpenAI Chat Completions API) */
 export interface AgentMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content?: string | null
+  content?: string | MessageContentPart[] | null
   tool_calls?: ToolCall[]
   tool_call_id?: string
   name?: string

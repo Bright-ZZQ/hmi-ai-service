@@ -42,13 +42,14 @@ export function getToolsForPhase(editorType: EditorType, phase: AgentPhase): Too
  * - core（生成计划 / 组装）始终保留；
  * - shape（基础绘制词汇）始终保留，避免模型无图元可用；
  * - feature（动态特性）仅当用户表达动态意图时下发，静态需求下省去大段特性参数；
- * - edit（修改 / 删除）仅在多轮修改（存在当前 JSON）时下发。
+ * - edit（修改 / 删除）仅在多轮修改（存在当前 JSON）时下发；
+ * - 带参考图按图还原时，批量 / 排版 / 检查 / 图纸级设置同样全部下发（画布尺寸、批量建图元、越界检查都会用到）。
  */
 export function selectTools(
   editorType: EditorType,
-  options: { prompt?: string, isEditing?: boolean } = {},
+  options: { prompt?: string, isEditing?: boolean, hasImage?: boolean } = {},
 ): ToolDefinition[] {
-  const { prompt = '', isEditing = false } = options
+  const { prompt = '', isEditing = false, hasImage = false } = options
   const wantsDynamic = matchesDynamicIntent(prompt)
   return getToolModules(editorType)
     .filter(({ meta }) => {
@@ -63,7 +64,7 @@ export function selectTools(
         case 'layout':
         case 'inspect':
         case 'page':
-          return isEditing || matchesKeywords(prompt, meta.keywords)
+          return isEditing || hasImage || matchesKeywords(prompt, meta.keywords)
         default:
           return true
       }
