@@ -10,6 +10,8 @@ export interface ServiceConfig {
   port: number
   /** 编辑器后端地址，用于补全特性测点的模型信息；为空则跳过补全 */
   editorSvcUrl: string
+  /** 相邻两个图元事件的最小下发间隔（ms），0 为不整形；前端自带节奏队列时保持 0 */
+  streamElementIntervalMs: number
   agent: AgentConfig
 }
 
@@ -29,6 +31,7 @@ export function loadConfig(): ServiceConfig {
   return {
     port: parseInt(process.env.PORT || '3100', 10),
     editorSvcUrl: process.env.HMI_EDITOR_SVC_URL || '',
+    streamElementIntervalMs: Math.max(0, parseInt(process.env.STREAM_ELEMENT_INTERVAL_MS || '0', 10) || 0),
     agent: {
       modelApiUrl: process.env.AI_MODEL_API_URL || 'https://api.openai.com/v1/chat/completions',
       modelApiKey: process.env.AI_MODEL_API_KEY || '',

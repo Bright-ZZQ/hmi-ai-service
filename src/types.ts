@@ -41,6 +41,8 @@ export interface AgentContext {
   images?: ReferenceImage[]
   currentJson?: Record<string, unknown>
   modelPointApi?: ModelPointApiConfig
+  /** 客户端断开时中止模型请求与后续轮次 */
+  signal?: AbortSignal
 }
 
 /** OpenAI 兼容的 Tool Definition */
@@ -216,9 +218,18 @@ export interface AgentQuestion {
   options?: string[]
 }
 
+/**
+ * thinking 事件的内容类别：
+ * plan 整体方案、digest 推理要点、narration 模型正文（如“先画进水区”）、status 瞬时状态（等待中、生成参数中），
+ * status 只用于临时提示，前端不应追加进对话。缺省按 narration 处理，兼容旧前端。
+ */
+export type ThinkingKind = 'plan' | 'digest' | 'narration' | 'status'
+
 export interface SSEEvent {
   type: SSEEventType
   content?: string
+  /** thinking 的内容类别 */
+  kind?: ThinkingKind
   question?: AgentQuestion
   toolName?: string
   toolArgs?: Record<string, unknown>
@@ -234,5 +245,7 @@ export interface SSEEvent {
   /** 覆盖整块画布的底板，前端需下沉 zIndex */
   isBackground?: boolean
   patch?: StreamPatch
+  /** progress：流式绘制中已创建的图元数 */
+  created?: number
   metrics?: StreamMetrics
 }

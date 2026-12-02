@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { Router, Request, Response } from 'express'
 import { runAgentLoop } from '../agent/agent-service'
 import { normalizeImages } from '../agent/user-content'
+import { createSSEPacer } from './sse-pacer'
 import { DEFAULT_IMAGE_PROMPT } from '../prompts'
 import { loadConfig } from '../config'
 import type { EditorType, SSEEvent, AgentResult, ConversationMessage } from '../types'
@@ -53,22 +54,32 @@ router.post('/ai/generate', async (req: Request, res: Response) => {
   const streamId = randomUUID()
   let seq = 0
 
-  // SSE 发送工具函数
-  const sendSSE = (event: SSEEvent) => {
+  // SSE 写出
+  const writeSSE = (event: SSEEvent) => {
     if (res.writableEnded) return
     const data = JSON.stringify({ ...event, streamId, seq: seq++ })
     res.write(`event: ${event.type}\ndata: ${data}\n\n`)
   }
+  // 发送入口：按配置对图元事件整形（默认不整形），加载配置后替换
+  let pacer = createSSEPacer(writeSSE, 0)
+  const sendSSE = (event: SSEEvent) => pacer.send(event)
 
   // 心跳注释帧，避免长任务被代理按空闲超时掐断
   const heartbeat = setInterval(() => {
     if (!res.writableEnded) res.write(': ping\n\n')
   }, 15000)
+  // 客户端中途断开（响应未正常结束）时中止模型请求，避免继续消耗模型额度
+  const abortController = new AbortController()
   const stopHeartbeat = () => clearInterval(heartbeat)
-  res.on('close', stopHeartbeat)
+  res.on('close', () => {
+    stopHeartbeat()
+    pacer.cancel()
+    if (!res.writableFinished) abortController.abort()
+  })
 
   try {
     const config = loadConfig()
+    pacer = createSSEPacer(writeSSE, config.streamElementIntervalMs)
 
     if (!config.agent.modelApiKey) {
       sendSSE({ type: 'error', content: 'AI 模型 API Key 未配置，请检查 .env 文件' })
@@ -85,6 +96,8 @@ router.post('/ai/generate', async (req: Request, res: Response) => {
       sendSSE,
       {
         history: Array.isArray(history) ? history : [],
+        images,
+        signal: abortController.signal,
         currentJson: currentJson && typeof currentJson === 'object' && !Array.isArray(currentJson)
           ? currentJson
           : undefined,
@@ -95,7 +108,6 @@ router.post('/ai/generate', async (req: Request, res: Response) => {
               namespace: req.header('namespace') || undefined,
             }
           : undefined,
-        images,
       },
     )
 
@@ -106,12 +118,14 @@ router.post('/ai/generate', async (req: Request, res: Response) => {
       })
     }
 
+    await pacer.drain()
     stopHeartbeat()
     res.end()
   } catch (err) {
     const message = err instanceof Error ? err.message : '服务器内部错误'
     console.error('[AiGenerate] 异常:', err)
     sendSSE({ type: 'error', content: message })
+    await pacer.drain()
     stopHeartbeat()
     res.end()
   }

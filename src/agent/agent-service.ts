@@ -15,16 +15,19 @@
 
 import { narrowToolsForRound, selectTools } from './tool-routing'
 import { ThinkingDigest } from './thinking-digest'
+import { ToolArgsStream } from './tool-args-stream'
 import { generatePlanPreview } from './plan-preview'
 import { buildImageRecreatePrompt, buildLoopSystemPrompt } from '../prompts'
 import { buildUserContent } from './user-content'
 import {
+  beginStreamedCreate,
   compactToolResult,
   createSession,
   enrichModelPoints,
   executeToolCall,
   formatErrors,
   isAssemblyTool,
+  streamCreateItem,
   validateSessionOutput,
 } from '../tools'
 import type {
@@ -36,6 +39,7 @@ import type {
   ToolCall,
   SSEEvent,
   StreamMetrics,
+  ThinkingKind,
   AgentContext,
 } from '../types'
 
@@ -103,7 +107,7 @@ export async function runAgentLoop(
         toolArgs: step.toolArgs,
       })
     } else if (step.type === 'thinking') {
-      onSSEEvent({ type: 'thinking', content: step.content })
+      onSSEEvent({ type: 'thinking', kind: 'status', content: step.content })
     }
   }
 
@@ -149,14 +153,14 @@ export async function runAgentLoop(
     .map(message => ({ role: message.role, content: message.content.slice(0, 4000) } as AgentMessage))
 
   const messages: AgentMessage[] = [{ role: 'system', content: buildLoopSystemPrompt(editorType) }]
+  if (hasImage) {
+    messages.push({ role: 'system', content: buildImageRecreatePrompt(editorType, images) })
+  }
   if (context.currentJson) {
     messages.push({
       role: 'system',
       content: `这是画布上已有的当前${editorType === 'symbol' ? '图符' : '图纸'} JSON。服务端已将其中图元载入工作区，请保留已有内容，仅按用户要求增量新增/修改/删除，并最终组装完整结果：\n${JSON.stringify(context.currentJson)}`,
     })
-  }
-  if (hasImage) {
-    messages.push({ role: 'system', content: buildImageRecreatePrompt(editorType, images) })
   }
   messages.push(...history, { role: 'user', content: buildUserContent(prompt, images) })
 
@@ -165,12 +169,12 @@ export async function runAgentLoop(
   const planPreview = await generatePlanPreview(prompt, editorType, config, context, (text) => {
     if (!previewStreamed) {
       previewStreamed = true
-      onSSEEvent({ type: 'thinking', content: '📋 整体方案：\n' })
+      onSSEEvent({ type: 'thinking', kind: 'plan', content: '📋 整体方案：\n' })
     }
-    onSSEEvent({ type: 'thinking', content: text })
+    onSSEEvent({ type: 'thinking', kind: 'plan', content: text })
   })
   if (planPreview) {
-    onSSEEvent({ type: 'thinking', content: '\n' })
+    onSSEEvent({ type: 'thinking', kind: 'plan', content: '\n' })
     messages.push({
       role: 'system',
       content: `已向用户展示的整体方案如下。整体规划已完成，你无需重复规划：思考只需补充实现细节（坐标、参数），随后直接调用工具按方案执行；若发现方案有误可在执行中修正。\n${planPreview}`,
@@ -186,6 +190,9 @@ export async function runAgentLoop(
   let forceToolRound = false
   // === Agent Loop ===
   while (retries <= maxRetries) {
+    if (context.signal?.aborted) {
+      return { success: false, error: '请求已取消', steps: session.steps, metrics: buildMetrics() }
+    }
     // 进度通知：只在首轮和每次修正时提示，普通工具轮次不重复刷屏
     if (retries !== announcedRetries) {
       announcedRetries = retries
@@ -214,7 +221,7 @@ export async function runAgentLoop(
     const baseCanvas = { ...session.canvas }
     // 流内工具是在读流循环里跑的，会被算进 callModel 的 elapsedMs，需单独记账后扣除
     let streamToolMs = 0
-
+    let lastProgressAt = 0
     const dispatch: StreamDispatch = {
       onToolCall: (tc) => {
         let args: Record<string, unknown> = {}
@@ -226,12 +233,25 @@ export async function runAgentLoop(
         const startedAt = Date.now()
         streamedResults.set(
           tc.id,
-          executeToolCall(tc.function.name, args, session, onStep, onSSEEvent),
+          executeToolCall(tc.function.name, args, session, onStep, onSSEEvent, tc.id),
         )
         const cost = Date.now() - startedAt
         toolMs += cost
         streamToolMs += cost
         toolCalls++
+      },
+      onCreateStart: (toolCallId, defaults, batchId) => beginStreamedCreate(session, toolCallId, defaults, batchId),
+      onCreateItem: (toolCallId, index, item) => {
+        const startedAt = Date.now()
+        const created = streamCreateItem(session, onSSEEvent, toolCallId, index, item)
+        const cost = Date.now() - startedAt
+        toolMs += cost
+        streamToolMs += cost
+        // 进度提示节流：图元密集创建时不逐个刷屏
+        if (created >= 0 && Date.now() - lastProgressAt >= STREAM_PROGRESS_INTERVAL_MS) {
+          lastProgressAt = Date.now()
+          onSSEEvent({ type: 'progress', content: `正在绘制，已创建 ${created} 个图元`, created })
+        }
       },
       // 模型 API 中途失败重试时，撤销本次尝试已提交的图元，并让前端重画已有部分
       onRollback: () => {
@@ -250,6 +270,7 @@ export async function runAgentLoop(
         session.pageParamDecls = structuredClone(basePageParamDecls)
         session.zOrderOps = [...baseZOrderOps]
         session.canvas = { ...baseCanvas }
+        session.streamedBatches = undefined
         streamedResults.clear()
         toolCalls = baseToolCalls
         onSSEEvent({ type: 'stream_reset' })
@@ -270,11 +291,11 @@ export async function runAgentLoop(
       plannedFeatureTools: session.generationPlan?.requiredFeatureTools,
     })
     const roundStartedAt = Date.now()
-    let modelCall = await callModel(lengthRetries > 0, callConfig, messages, roundTools, onSSEEvent, dispatch, forceToolRound ? 'required' : 'auto')
+    let modelCall = await callModel(lengthRetries > 0, callConfig, messages, roundTools, onSSEEvent, dispatch, context.signal, forceToolRound ? 'required' : 'auto')
     // 网关不支持 tool_choice=required 时退回 auto，不能因此让整次生成失败
-    if (!modelCall.response && forceToolRound) {
-      modelMs += modelCall.elapsedMs
-      modelCall = await callModel(lengthRetries > 0, callConfig, messages, roundTools, onSSEEvent, dispatch, 'auto')
+    if (!modelCall.response && forceToolRound && !context.signal?.aborted) {
+      modelMs += Math.max(0, modelCall.elapsedMs - streamToolMs)
+      modelCall = await callModel(lengthRetries > 0, callConfig, messages, roundTools, onSSEEvent, dispatch, context.signal, 'auto')
     }
     forceToolRound = false
     const { response, retryCount, elapsedMs } = modelCall
@@ -325,7 +346,7 @@ export async function runAgentLoop(
           }
 
           const toolStartedAt = Date.now()
-          result = executeToolCall(tc.function.name, args, session, onStep, onSSEEvent)
+          result = executeToolCall(tc.function.name, args, session, onStep, onSSEEvent, tc.id)
           toolMs += Date.now() - toolStartedAt
           toolCalls++
         }
@@ -546,6 +567,10 @@ interface StreamDispatch {
   onToolCall: (toolCall: ToolCall) => void
   /** 本次尝试中途失败并将重试，需回滚已派发的副作用 */
   onRollback: () => void
+  /** create_elements 的 elements 数组开始输出：返回是否开启流内逐项创建 */
+  onCreateStart?: (toolCallId: string, defaults: Record<string, unknown>, batchId?: string) => boolean
+  /** elements 中的一项已完整输出，立即创建 */
+  onCreateItem?: (toolCallId: string, index: number, item: unknown) => void
 }
 
 /** 超过该长度（字符）仍无任何正式输出的思考视为失控，提前中断（约 4~5k token） */
@@ -558,6 +583,7 @@ const ASSEMBLE_NUMBER_KEYS = ['pageWidth', 'pageHeight', 'width', 'height']
 /** 超过该时长没有任何可见输出时，推送一次当前进度 */
 const PROGRESS_INTERVAL_MS = 20000
 const PROGRESS_TICK_MS = 5000
+const STREAM_PROGRESS_INTERVAL_MS = 500
 
 /** 只保留 JSON 顶层（第一层对象）里的字符，嵌套的图元数据整段跳过，避免误取图元内部的 width 等同名字段 */
 function topLevelText(raw: string): string {
@@ -617,6 +643,7 @@ async function callModel(
   tools: unknown[],
   onSSEEvent: (event: SSEEvent) => void,
   dispatch?: StreamDispatch,
+  signal?: AbortSignal,
   toolChoice: 'auto' | 'required' = 'auto',
 ): Promise<ModelCallResult> {
   const maxRetries = config.modelApiMaxRetries
@@ -624,6 +651,7 @@ async function callModel(
   let dispatched = false
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted) return { response: null, retryCount: attempt, elapsedMs }
     // 上一次尝试已经落了图元，重试前必须先撤销，否则会重复
     if (dispatched) {
       dispatch?.onRollback()
@@ -633,9 +661,9 @@ async function callModel(
     const attemptStartedAt = Date.now()
     // 进度提示：模型长时间无可见输出（排队、深度思考、输出很长的工具参数）时，按当前阶段推送一句状态，避免界面看起来卡住
     const progress = { phase: 'waiting' as StreamPhase, tool: '', toolChars: 0, lastShownAt: attemptStartedAt }
-    const show = (content: string) => {
+    const show = (content: string, kind: ThinkingKind = 'status') => {
       progress.lastShownAt = Date.now()
-      onSSEEvent({ type: 'thinking', content })
+      onSSEEvent({ type: 'thinking', kind, content })
     }
     const progressTimer = setInterval(() => {
       const now = Date.now()
@@ -668,6 +696,7 @@ async function callModel(
           Authorization: `Bearer ${config.modelApiKey}`,
         },
         body: JSON.stringify(body),
+        signal,
       })
 
       if (!res.ok) {
@@ -724,7 +753,55 @@ async function callModel(
       let thinkingRunaway = false
       let oversizedAssemble = false
       const flushedIndexes = new Set<number>()
+      const argStreams = new Map<number, ToolArgsStream>()
 
+      // 增量解析 tool_call 参数：根对象一闭合就派发，create_elements 还可逐项创建
+      const feedArgs = (index: number, toolCall: { id: string, function: { name: string, arguments: string } }, fragment: string) => {
+        if (!dispatch) return
+        let stream = argStreams.get(index)
+        if (!stream) {
+          if (!toolCall.function.name) return
+          stream = createArgStream(toolCall)
+          argStreams.set(index, stream)
+          stream.push(toolCall.function.arguments)
+        } else {
+          stream.push(fragment)
+        }
+        if (stream.complete) flush(index)
+      }
+      const createArgStream = (toolCall: { id: string, function: { name: string } }): ToolArgsStream => {
+        if (toolCall.function.name !== 'create_elements') return new ToolArgsStream()
+        let defaults: Record<string, unknown> | undefined
+        let batchId: string | undefined
+        let streaming = false
+        return new ToolArgsStream({
+          arrayKey: 'elements',
+          valueKeys: ['defaults', 'batchId'],
+          onValue: (key, value) => {
+            if (key === 'defaults' && value && typeof value === 'object' && !Array.isArray(value)) defaults = value as Record<string, unknown>
+            if (key === 'batchId' && typeof value === 'string') batchId = value.trim() || undefined
+          },
+          // defaults 先于 elements 输出才能逐项创建；否则等整批闭合后一次执行
+          onArrayStart: () => {
+            if (!defaults || !toolCall.id) return
+            try {
+              streaming = dispatch?.onCreateStart?.(toolCall.id, defaults, batchId) ?? false
+            } catch (error) {
+              console.error('[AgentService] 流内批次启动失败:', error)
+            }
+            if (streaming) dispatched = true
+          },
+          onItem: (itemIndex, item) => {
+            if (!streaming) return
+            try {
+              dispatch?.onCreateItem?.(toolCall.id, itemIndex, item)
+              progress.lastShownAt = Date.now()
+            } catch (error) {
+              console.error('[AgentService] 流内创建图元失败:', error)
+            }
+          },
+        })
+      }
       // index 递增说明上一个 tool_call 的分片已经吐完，可以立即派发
       const flush = (index: number) => {
         if (!dispatch || index < 0 || flushedIndexes.has(index)) return
@@ -781,14 +858,14 @@ async function callModel(
               const reasoning = String(delta.reasoning_content)
               reasoningChars += reasoning.length
               progress.phase = 'reasoning'
-              for (const key of digest.push(reasoning)) show(`💭 ${key}\n`)
+              for (const key of digest.push(reasoning)) show(`💭 ${key}\n`, 'digest')
             }
 
             // 文本内容 → 实时转发给前端
             if (delta.content) {
               accumulatedContent += delta.content
               progress.phase = 'content'
-              show(delta.content)
+              show(delta.content, 'narration')
             }
 
             // 工具调用 → 累积（多段 fragment 按 index 合并）
@@ -813,7 +890,7 @@ async function callModel(
                 progress.phase = 'tool'
                 progress.tool = existing.function.name
                 progress.toolChars = existing.function.arguments.length
-
+                if (tc.function?.arguments) feedArgs(idx, existing, tc.function.arguments)
                 // 模型把全部图元数据写进组装参数：输出会极其缓慢（看起来卡住），且服务端本就用工作区图元组装。
                 // 立即截断，只保留名称/画布参数，直接组装
                 if (isAssemblyTool(existing.function.name) && existing.function.arguments.length > ASSEMBLE_ARGS_LIMIT) {
@@ -836,7 +913,7 @@ async function callModel(
         show('⚡ 直接使用已创建的图元组装（无需重新输出图元数据）\n')
       }
       flush(maxIndex)
-      for (const key of digest.flush()) show(`💭 ${key}\n`)
+      for (const key of digest.flush()) show(`💭 ${key}\n`, 'digest')
 
       // 构建最终响应
       const toolCalls = Array.from(accumulatedToolCalls.values())
@@ -864,6 +941,7 @@ async function callModel(
       console.error(`[AgentService] 网络请求异常 (attempt ${attempt + 1}/${maxRetries + 1}):`, err)
       elapsedMs += Date.now() - attemptStartedAt
 
+      if (signal?.aborted) return { response: null, retryCount: attempt, elapsedMs }
       if (attempt < maxRetries) {
         const delay = getRetryDelay(config, attempt)
         onSSEEvent({
