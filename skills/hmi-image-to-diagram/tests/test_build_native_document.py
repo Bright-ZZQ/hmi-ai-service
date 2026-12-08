@@ -189,10 +189,9 @@ class NativeDocumentTests(unittest.TestCase):
         self.assertEqual(text["roatePos"], {"x": 50, "y": 46})
         self.assertEqual((text["width"], text["height"]), (40, 12))
         self.assertEqual(text["_originInfo"], {"width": 40, "height": 12})
-        for point, (x, y) in zip(
-            text["localRect"], [(56, 26), (56, 66), (44, 66), (44, 26)],
-            strict=True,
-        ):
+        expected_corners = [(56, 26), (56, 66), (44, 66), (44, 26)]
+        self.assertEqual(len(text["localRect"]), len(expected_corners))
+        for point, (x, y) in zip(text["localRect"], expected_corners):
             self.assertAlmostEqual(point["x"], x)
             self.assertAlmostEqual(point["y"], y)
         self.assertAlmostEqual(group["localRect"][0]["x"], 44)
@@ -200,6 +199,88 @@ class NativeDocumentTests(unittest.TestCase):
         self.assertAlmostEqual(group["_originInfo"]["width"], 12)
         self.assertAlmostEqual(group["_originInfo"]["height"], 40)
         self.assertEqual(text["pId"], group["id"])
+
+    def scene_of(self, *objects, **extra):
+        scene = {
+            "schema": "hmi-native-scene/v1", "namespace": "extension-test",
+            "batches": [{"key": "batch", "objects": list(objects)}],
+        }
+        scene.update(extra)
+        return scene
+
+    def test_flat_lines_use_native_line_and_polyline_types(self):
+        scene = self.scene_of(
+            {"key": "wire", "kind": "polyline", "name": "信号线",
+             "points": [[10, 20], [60, 20], [60, 50]],
+             "attrs": {"borderColor": {"startColor": "#00AA00"}, "borderWidth": 2}},
+            {"key": "flat", "kind": "line", "points": [[10, 80], [110, 80]],
+             "attrs": {"borderStyle": 1}},
+        )
+        polyline, line = build_document(self.base, scene)["document"]["elements"]
+        self.assertEqual(polyline["type"], "Polyline")
+        self.assertFalse(polyline["close"])
+        self.assertEqual(polyline["polygon"][1], {"x": 60, "y": 20})
+        self.assertEqual((polyline["width"], polyline["height"]), (50, 30))
+        self.assertEqual(line["type"], "Line")
+        self.assertEqual(line["line"], [{"x": 10, "y": 80}, {"x": 110, "y": 80}])
+        self.assertNotIn("polygon", line)
+        # 水平线的高度退化为 0，写入时保留至少 1 像素，旋转中心仍取线段中点
+        self.assertEqual((line["width"], line["height"]), (100, 1))
+        self.assertEqual(line["roatePos"], {"x": 60, "y": 80})
+        self.assertEqual(line["borderStyle"], 1)
+        with self.assertRaises(SceneError):
+            build_document(self.base, self.scene_of(
+                {"key": "bad", "kind": "line", "points": [[0, 0], [1, 1], [2, 2]]}))
+
+    def test_gradient_shorthand_swaps_colors_like_the_editor(self):
+        scene = self.scene_of(
+            {"key": "tank", "kind": "rectangle", "bounds": [0, 0, 40, 80],
+             "attrs": {"fillColor": {"gradient": "left linear",
+                                     "start": "#FFFFFF", "end": "#333333"}}},
+        )
+        fill = build_document(self.base, scene)["document"]["elements"][0]["fillColor"]
+        self.assertEqual(fill, {
+            "startColor": "#333333", "endColor": "#FFFFFF",
+            "gradientMode": "linear", "centerX": 0, "centerY": 0.5,
+        })
+        for mode in ["sideways linear", "left conic", "a b c"]:
+            with self.subTest(mode=mode):
+                with self.assertRaises(SceneError):
+                    build_document(self.base, self.scene_of(
+                        {"key": "x", "kind": "rectangle", "bounds": [0, 0, 5, 5],
+                         "attrs": {"fillColor": {"gradient": mode, "start": "#000"}}}))
+
+    def test_shapes_can_rotate_and_other_kinds_reject_it(self):
+        scene = self.scene_of(
+            {"key": "actuator", "kind": "ellipse", "bounds": [0, 0, 20, 10],
+             "rotation_deg": 90},
+        )
+        element = build_document(self.base, scene)["document"]["elements"][0]
+        self.assertEqual(element["roateAngle"], 90)
+        self.assertEqual((element["width"], element["height"]), (20, 10))
+        self.assertAlmostEqual(element["localRect"][0]["x"], 15)
+        self.assertAlmostEqual(element["localRect"][0]["y"], -5)
+        with self.assertRaises(SceneError):
+            build_document(self.base, self.scene_of(
+                {"key": "pipe", "kind": "pipeline", "points": [[0, 0], [9, 0]],
+                 "rotation_deg": 90}))
+
+    def test_cli_reports_unverified_native_types(self):
+        with tempfile.TemporaryDirectory(prefix="hmi-kinds-") as temporary:
+            scene_path = Path(temporary) / "scene.json"
+            scene_path.write_text(json.dumps(self.scene_of(
+                {"key": "w", "kind": "polyline", "points": [[0, 0], [5, 5]]},
+                {"key": "r", "kind": "rectangle", "bounds": [0, 0, 5, 5]},
+            )), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-X", "utf8",
+                 str(SKILL_ROOT / "scripts" / "build_native_document.py"),
+                 "--base", str(self.example / "base.json"),
+                 "--scene", str(scene_path),
+                 "--output", str(Path(temporary) / "out.json")],
+                capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["unverified_kinds"], ["polyline"])
 
     def test_rejects_duplicate_keys_reused_output_and_invalid_geometry(self):
         output = build_document(self.base, self.scene, until_batch="pipes")

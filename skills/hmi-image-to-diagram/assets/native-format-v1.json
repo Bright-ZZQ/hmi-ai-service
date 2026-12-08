@@ -28,6 +28,21 @@
       "type": "Pipeline",
       "attrs": {"fgEnabled": false, "lineCap": "butt", "lineJoin": "round", "hitStrokeWidth": 8}
     },
+    "polyline": {
+      "type": "Polyline",
+      "derived": true,
+      "size_fields": true,
+      "min_extent": 1,
+      "attrs": {"close": false, "fillColor": {"startColor": "rgba(255,255,255,0)"}, "hitStrokeWidth": 4}
+    },
+    "line": {
+      "type": "Line",
+      "derived": true,
+      "points_field": "line",
+      "size_fields": true,
+      "min_extent": 1,
+      "attrs": {"fillColor": {"startColor": "rgba(255,255,255,0)"}, "hitStrokeWidth": 4}
+    },
     "text": {
       "type": "Text",
       "attrs": {
