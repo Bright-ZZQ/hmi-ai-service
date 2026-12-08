@@ -7,9 +7,10 @@
  */
 
 import type { AgentConfig, AgentContext, EditorType } from '../types'
+import { buildUserContent } from './user-content'
 
 const PREVIEW_MAX_TOKENS = 600
-const PREVIEW_TIMEOUT_MS = 25000
+const PREVIEW_TIMEOUT_MS = 12000
 const MIN_PROMPT_LENGTH = 20
 const MAX_EXISTING_NAMES = 20
 const MAX_HISTORY_MESSAGES = 4
@@ -25,6 +26,9 @@ const PREVIEW_SYSTEM = `你是 HMI 工控组态软件的图纸/图符生成助�
 
 function describeContext(editorType: EditorType, context: AgentContext): string {
   const parts: string[] = [`本次要生成的是${editorType === 'symbol' ? '图符' : '图纸'}。`]
+  if (context.images?.length) {
+    parts.push('用户上传了参考图，需按图还原：方案要点围绕图中的整体分区、主要元素、配色与建议画布尺寸（宽高比同参考图）。')
+  }
   const json = context.currentJson
   if (json) {
     const elements = editorType === 'display'
@@ -51,7 +55,7 @@ export async function generatePlanPreview(
   context: AgentContext,
   onText: (text: string) => void,
 ): Promise<string> {
-  if (prompt.trim().length < MIN_PROMPT_LENGTH) return ''
+  if (prompt.trim().length < MIN_PROMPT_LENGTH && !context.images?.length) return ''
 
   const history = (context.history ?? [])
     .filter(message => message && ['user', 'assistant'].includes(message.role) && typeof message.content === 'string')
@@ -60,6 +64,8 @@ export async function generatePlanPreview(
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), PREVIEW_TIMEOUT_MS)
+  const onAbort = () => controller.abort()
+  context.signal?.addEventListener('abort', onAbort, { once: true })
   let text = ''
   try {
     const res = await fetch(config.modelApiUrl, {
@@ -73,7 +79,7 @@ export async function generatePlanPreview(
         messages: [
           { role: 'system', content: `${PREVIEW_SYSTEM}\n${describeContext(editorType, context)}` },
           ...history,
-          { role: 'user', content: prompt },
+          { role: 'user', content: buildUserContent(prompt, context.images) },
         ],
         temperature: 0.3,
         max_tokens: PREVIEW_MAX_TOKENS,
@@ -115,6 +121,7 @@ export async function generatePlanPreview(
     // 超时 / 网络错误：已流出的部分仍可作为方案使用
   } finally {
     clearTimeout(timer)
+    context.signal?.removeEventListener('abort', onAbort)
   }
   return text.trim()
 }

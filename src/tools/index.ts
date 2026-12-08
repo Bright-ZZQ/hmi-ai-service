@@ -14,6 +14,7 @@ export {
   lintRegistry,
 } from './core/registry'
 export { executeToolCall, listToolNames } from './core/executor'
+export { beginStreamedCreate, streamCreateItem } from './batch/element-batch'
 export { createSession, getCanvasFromJson, getElementsFromJson, isPlainObject } from './core/session'
 export { validateSessionOutput } from './core/finalize'
 export { briefOf, compactToolResult } from './core/result-compactor'

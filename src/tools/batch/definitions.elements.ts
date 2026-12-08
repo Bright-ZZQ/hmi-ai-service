@@ -34,7 +34,7 @@ function createElementsDescription(editorType: EditorType): string {
 - elements 每项用 type 指定类型（${types}），其余字段与对应 ${prefix}<type> 工具的参数相同（如 rect 对应 ${prefix}rect）。数组顺序即层级顺序（从下到上）。
 ${editorType === 'display' ? DISPLAY_LINE_RULES : SYMBOL_LINE_RULES}
 - ${pointTypes} 的顶点也可写成 [[x,y],...]。
-- defaults 按 type 提供公共参数，单项字段覆盖默认值，如 {"text":{"fontSize":12,"fill":"#333333"},"line":{"stroke":"#1E90FF","lineWidth":2${editorType === 'display' ? ',"appearance":"flat"' : ''}}}。
+- defaults 按 type 提供公共参数，单项字段覆盖默认值，如 {"text":{"fontSize":12,"fill":"#333333"},"line":{"stroke":"#1E90FF","lineWidth":2${editorType === 'display' ? ',"appearance":"flat"' : ''}}}。**参数书写顺序：先 batchId（如需）、再 defaults（没有公共参数也写 {}）、最后 elements**，这样图元会在你输出 elements 的同时逐个出现在画布上。
 - 单次最多 ${MAX_BATCH_ITEMS} 项；图元多时按区域分批。某项失败不影响其他项，结果返回失败项的下标与原因，修正后只重新提交失败项。
 - batchId 可选：同一会话内重复提交相同 batchId 不会重复创建，直接返回上次结果（用于超时重试；重新提交失败项请换新的 batchId 或省略）。`
 }
@@ -51,6 +51,11 @@ function createElementsSkill(editorType: EditorType): SkillRegistryEntry {
         parameters: {
           type: 'object',
           properties: {
+            batchId: { type: 'string', description: '可选，批次标识；重复提交相同 batchId 时不重复创建' },
+            defaults: {
+              type: 'object',
+              description: '按 type 提供的公共参数，如 {"text":{"fontSize":12},"line":{"stroke":"#000000"}}；没有公共参数时写 {}，且必须写在 elements 之前',
+            },
             elements: {
               type: 'array',
               description: `要创建的图元列表，按从下到上的层级顺序排列，最多 ${MAX_BATCH_ITEMS} 项`,
@@ -69,11 +74,6 @@ function createElementsSkill(editorType: EditorType): SkillRegistryEntry {
                 required: ['type'],
               },
             },
-            defaults: {
-              type: 'object',
-              description: '按 type 提供的公共参数，如 {"text":{"fontSize":12},"line":{"stroke":"#000000"}}',
-            },
-            batchId: { type: 'string', description: '可选，批次标识；重复提交相同 batchId 时不重复创建' },
           },
           required: ['elements'],
         },

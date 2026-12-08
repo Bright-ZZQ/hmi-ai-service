@@ -59,7 +59,7 @@ packager/     平台应用包构建（x86）
 通过项目根目录 `.env` 加载（`src/config.ts`，已被 `.gitignore` 忽略，**不要提交密钥**）。首次使用先复制模板：`Copy-Item .env.example .env`（Linux/macOS 用 `cp`）。新增环境变量时同步更新 `.env.example`。常用变量：
 
 - 模型：`AI_MODEL_API_URL`、`AI_MODEL_API_KEY`、`AI_MODEL_NAME`、`AI_MODEL_MAX_TOKENS`，以及重试、`AI_MODEL_EXTRA_BODY` / `AI_MODEL_FALLBACK_BODY` / `AI_MODEL_PREVIEW_BODY`（JSON 对象）等
-- 服务：`PORT`（默认 3100）、`HMI_EDITOR_SVC_URL`（用于补全特性测点模型信息，为空则跳过）
+- 服务：`PORT`（默认 3100）、`HMI_EDITOR_SVC_URL`（用于补全特性测点模型信息，为空则跳过）、`STREAM_ELEMENT_INTERVAL_MS`（SSE 图元事件最小下发间隔，默认 0 不整形，前端已有节奏队列时无需设置）
 - MCP：`MCP_ENABLED`（设为 `false` 关闭）、`MCP_AUTH_TOKEN`、`MCP_ALLOWED_ORIGINS`、`MCP_MAX_SESSIONS`、`MCP_SESSION_TTL_MS`、`MCP_PUBLIC_BASE_URL`、`MCP_RESULT_TTL_MS`、`MCP_MAX_RESULTS`
 
 ## 打包部署

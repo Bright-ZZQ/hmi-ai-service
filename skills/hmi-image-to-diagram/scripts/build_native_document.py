@@ -18,19 +18,30 @@ DEFAULT_PROFILE = SKILL_ROOT / "assets" / "native-format-v1.json"
 GEOMETRY_FIELDS = {
     "id", "pId", "type", "name", "layer", "zIndex", "localRect",
     "roatePos", "_originInfo", "width", "height", "scaleX", "scaleY",
-    "polygon", "text", "tempId",
+    "polygon", "line", "text", "tempId",
 }
 COMMON_NODE_FIELDS = {"key", "kind", "name", "layer", "z", "style", "attrs"}
 KIND_FIELDS = {
-    "rectangle": {"bounds"},
-    "ellipse": {"bounds"},
+    "rectangle": {"bounds", "rotation_deg"},
+    "ellipse": {"bounds", "rotation_deg"},
     "polygon": {"points"},
     "pipeline": {"points"},
+    "polyline": {"points"},
+    "line": {"points"},
     "text": {"bounds", "text", "rotation_deg"},
     "button": {"bounds", "text", "pressed_text"},
     "group": {"children"},
     "instance": {"template", "at", "params"},
 }
+POINT_KINDS = {"polygon": 3, "pipeline": 2, "polyline": 2, "line": 2}
+ROTATABLE_KINDS = {"text", "rectangle", "ellipse"}
+# 渐变起点在包围盒内的相对位置，与编辑器的 gradientMode 配合使用
+GRADIENT_ORIGINS = {
+    "center": (0.5, 0.5), "top": (0.5, 0), "bottom": (0.5, 1),
+    "left": (0, 0.5), "right": (1, 0.5), "leftTop": (0, 0),
+    "leftBottom": (0, 1), "rightTop": (1, 0), "rightBottom": (1, 1),
+}
+GRADIENT_TYPES = {"linear", "radial", "single_spread", "double_spread"}
 PARAMETER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -107,12 +118,49 @@ def rotate_corners(rect, center, degrees):
     return rotated
 
 
+def gradient_color(spec, context):
+    """把 {"gradient": "top linear", "start", "end"} 转成编辑器识别的颜色对象。
+
+    start 是方向所指一侧（渐变起点）的颜色。编辑器按 [0, endColor, 1, startColor]
+    渲染，所以 JSON 里的两个颜色要对调写入，起点色才会出现在方向所指的一侧。
+    """
+    mode = spec.get("gradient")
+    if not isinstance(mode, str) or not mode.strip():
+        raise SceneError(f"{context}: gradient must be a mode string")
+    tokens = mode.split()
+    if len(tokens) > 2:
+        raise SceneError(f"{context}: gradient must be '<direction> <type>'")
+    kind = tokens[-1]
+    direction = tokens[0] if len(tokens) == 2 else "top"
+    if direction not in GRADIENT_ORIGINS or kind not in GRADIENT_TYPES:
+        raise SceneError(f"{context}: unknown gradient mode {mode!r}")
+    start = spec.get("start")
+    if not isinstance(start, str) or not start:
+        raise SceneError(f"{context}: gradient needs a start color")
+    end = spec.get("end") or start
+    if not isinstance(end, str):
+        raise SceneError(f"{context}: gradient end must be a color string")
+    origin = GRADIENT_ORIGINS[direction]
+    return {
+        "startColor": end, "endColor": start, "gradientMode": kind,
+        "centerX": origin[0], "centerY": origin[1],
+    }
+
+
+def resolve_gradients(attrs):
+    for name, value in list(attrs.items()):
+        if isinstance(value, dict) and "gradient" in value:
+            attrs[name] = gradient_color(value, f"attribute {name}")
+
+
 class SceneCompiler:
     def __init__(self, base, scene, profile):
         self.output = copy.deepcopy(base)
         self.scene = scene
         self.profile = profile
         self.elements = []
+        self.batch_spans = []
+        self.used_kinds = set()
         self.paths = set()
         self.template_stack = []
         if scene.get("schema") != "hmi-native-scene/v1":
@@ -169,6 +217,7 @@ class SceneCompiler:
         if not isinstance(overrides, dict):
             raise SceneError("attrs must be an object")
         attrs.update(copy.deepcopy(overrides))
+        resolve_gradients(attrs)
         forbidden = GEOMETRY_FIELDS.intersection(attrs)
         if forbidden:
             raise SceneError(f"Use scene geometry fields for {sorted(forbidden)}")
@@ -235,8 +284,11 @@ class SceneCompiler:
         if kind not in self.profile.get("types", {}):
             raise SceneError(f"{path}: unsupported kind {kind!r}")
         element_id = self.make_id(path)
+        spec = self.profile["types"][kind]
         attrs = self.attributes(node, kind)
+        self.used_kinds.add(kind)
         points = None
+        raw_bounds = None
         if kind == "group":
             children = self.emit(
                 node.get("children"), path, offset, element_id, layer
@@ -247,11 +299,13 @@ class SceneCompiler:
                 (p["x"], p["y"]) for child in children for p in child["localRect"]
             ]
             bounds = bounds_of(points_for_bounds)
-        elif kind in ("pipeline", "polygon"):
-            minimum = 2 if kind == "pipeline" else 3
+        elif kind in POINT_KINDS:
+            minimum = POINT_KINDS[kind]
             raw_points = node.get("points", [])
             if not isinstance(raw_points, list) or len(raw_points) < minimum:
                 raise SceneError(f"{path}: at least {minimum} points required")
+            if kind == "line" and len(raw_points) != 2:
+                raise SceneError(f"{path}: a line needs exactly 2 points")
             points = []
             for raw_point in raw_points:
                 x, y = vector(raw_point, 2, f"{path}.points")
@@ -259,46 +313,60 @@ class SceneCompiler:
             bounds = bounds_of(points)
             if bounds[2] == 0 and bounds[3] == 0:
                 raise SceneError(f"{path}: points must span a nonzero distance")
+            raw_bounds = list(bounds)
+            minimum_extent = spec.get("min_extent")
+            if minimum_extent:
+                # 水平或竖直线的包围盒会退化，编辑器要求至少有一个像素的宽高
+                bounds = [bounds[0], bounds[1], max(bounds[2], minimum_extent),
+                          max(bounds[3], minimum_extent)]
         else:
             x, y, width, height = vector(node.get("bounds"), 4, f"{path}.bounds")
             if width <= 0 or height <= 0:
                 raise SceneError(f"{path}: width and height must be positive")
             bounds = [x + offset[0], y + offset[1], width, height]
         x, y, width, height = bounds
+        cx, cy = x + width / 2, y + height / 2
+        if raw_bounds is not None:
+            cx, cy = raw_bounds[0] + raw_bounds[2] / 2, raw_bounds[1] + raw_bounds[3] / 2
         element = dict(
             attrs,
-            type=self.profile["types"][kind]["type"],
+            type=spec["type"],
             id=element_id,
             name=node.get("name", node["key"]),
             pId=parent_id,
             layer=layer,
             zIndex=z,
             localRect=corners(bounds),
-            roatePos={"x": x + width / 2, "y": y + height / 2},
+            roatePos={"x": cx, "y": cy},
             _originInfo={"width": width, "height": height},
             scaleX=1,
             scaleY=1,
         )
         if points is not None:
-            element["polygon"] = [{"x": a, "y": b} for a, b in points]
+            field = spec.get("points_field", "polygon")
+            element[field] = [{"x": a, "y": b} for a, b in points]
+            if spec.get("size_fields"):
+                element.update(width=width, height=height)
         elif kind == "group":
             element["tempId"] = uuid.uuid5(self.id_namespace, path + "/temp").hex
         elif kind == "button":
             self.set_button(element, node, width, height, path)
         else:
             element.update(width=width, height=height)
+        if "rotation_deg" in node:
+            if kind not in ROTATABLE_KINDS:
+                raise SceneError(f"{path}: rotation_deg does not apply to {kind}")
+            degrees = number(node["rotation_deg"], f"{path}.rotation_deg")
+            if "roateAngle" in attrs:
+                raise SceneError(f"{path}: rotation_deg cannot be combined with roateAngle")
+            element["roateAngle"] = degrees
+            element["localRect"] = rotate_corners(
+                element["localRect"], element["roatePos"], degrees
+            )
         if kind == "text":
             text = node.get("text")
             if not isinstance(text, str):
                 raise SceneError(f"{path}: text must be a string")
-            if "rotation_deg" in node:
-                degrees = number(node["rotation_deg"], f"{path}.rotation_deg")
-                if "roateAngle" in attrs:
-                    raise SceneError(f"{path}: rotation_deg cannot be combined with roateAngle")
-                element["roateAngle"] = degrees
-                element["localRect"] = rotate_corners(
-                    element["localRect"], element["roatePos"], degrees
-                )
             encoding = self.profile.get("text", {}).get("encoding")
             if encoding == "base64-utf8":
                 element["text"] = base64.b64encode(text.encode("utf-8")).decode("ascii")
@@ -336,7 +404,9 @@ class SceneCompiler:
         if until_batch is not None and until_batch not in keys:
             raise SceneError(f"Unknown batch: {until_batch}")
         for batch in batches:
+            start = len(self.elements)
             self.emit(batch.get("objects"), batch["key"], [0, 0])
+            self.batch_spans.append((batch["key"], start, len(self.elements)))
             # Later batches draw above earlier batches at the root level.
             roots = [e["zIndex"] for e in self.elements if e["pId"] == "0"]
             self.z_offset = max([self.z_offset - 1, *roots]) + 1
@@ -350,15 +420,21 @@ class SceneCompiler:
         return self.output
 
 
-def build_document(base, scene, profile=None, until_batch=None):
-    """Return a fresh full document. Input objects are never mutated."""
+def compile_scene(base, scene, profile=None, until_batch=None):
+    """Return (document, compiler). The compiler exposes batch spans and used kinds."""
     if profile is None:
         profile = read_json(DEFAULT_PROFILE)
     if not all(isinstance(value, dict) for value in (base, scene, profile)):
         raise SceneError("Base, scene, and profile must be JSON objects")
-    output = SceneCompiler(base, scene, profile).compile(until_batch)
+    compiler = SceneCompiler(base, scene, profile)
+    output = compiler.compile(until_batch)
     json.dumps(output, allow_nan=False)
-    return output
+    return output, compiler
+
+
+def build_document(base, scene, profile=None, until_batch=None):
+    """Return a fresh full document. Input objects are never mutated."""
+    return compile_scene(base, scene, profile, until_batch)[0]
 
 
 def write_json_atomic(path, value):
@@ -375,8 +451,8 @@ def write_json_atomic(path, value):
             stream.write("\n")
         os.replace(temporary, path)
     finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
 
 
 def main():
@@ -395,11 +471,15 @@ def main():
         if args.output.resolve() in [path.resolve() for path in sources]:
             raise SceneError("Output must differ from all input files")
         base, scene, profile = [read_json(path) for path in sources]
-        output = build_document(base, scene, profile, args.until_batch)
+        output, compiler = compile_scene(base, scene, profile, args.until_batch)
         write_json_atomic(args.output, output)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
+    derived = sorted(
+        kind for kind in compiler.used_kinds
+        if profile["types"].get(kind, {}).get("derived")
+    )
     print(json.dumps({
         "output": str(args.output.resolve()),
         "base_elements": len(base["document"].get("elements", [])),
@@ -409,6 +489,7 @@ def main():
             - len(base["document"].get("elements", []))
         ),
         "until_batch": args.until_batch,
+        "unverified_kinds": derived,
     }, ensure_ascii=False))
     return 0
 
