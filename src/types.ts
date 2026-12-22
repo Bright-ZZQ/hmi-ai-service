@@ -23,10 +23,26 @@ export interface ModelPointApiConfig {
   namespace?: string
 }
 
+/** 用户上传的参考图：data URL 或 http(s) 地址；宽高可选，仅作为提示交给模型 */
+export interface ReferenceImage {
+  url: string
+  width?: number
+  height?: number
+}
+
+/** 多模态消息内容片段（OpenAI 兼容） */
+export type MessageContentPart =
+  | { type: 'text', text: string }
+  | { type: 'image_url', image_url: { url: string } }
+
 export interface AgentContext {
   history?: ConversationMessage[]
+  /** 参考图：存在时按图还原，图片只随本轮用户消息发送，不进入历史 */
+  images?: ReferenceImage[]
   currentJson?: Record<string, unknown>
   modelPointApi?: ModelPointApiConfig
+  /** 客户端断开时中止模型请求与后续轮次 */
+  signal?: AbortSignal
 }
 
 /** OpenAI 兼容的 Tool Definition */
@@ -89,7 +105,7 @@ export interface SkillRegistryEntry {
 /** Agent 循环中的消息类型 (兼容 OpenAI Chat Completions API) */
 export interface AgentMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content?: string | null
+  content?: string | MessageContentPart[] | null
   tool_calls?: ToolCall[]
   tool_call_id?: string
   name?: string
@@ -202,9 +218,18 @@ export interface AgentQuestion {
   options?: string[]
 }
 
+/**
+ * thinking 事件的内容类别：
+ * plan 整体方案、digest 推理要点、narration 模型正文（如“先画进水区”）、status 瞬时状态（等待中、生成参数中），
+ * status 只用于临时提示，前端不应追加进对话。缺省按 narration 处理，兼容旧前端。
+ */
+export type ThinkingKind = 'plan' | 'digest' | 'narration' | 'status'
+
 export interface SSEEvent {
   type: SSEEventType
   content?: string
+  /** thinking 的内容类别 */
+  kind?: ThinkingKind
   question?: AgentQuestion
   toolName?: string
   toolArgs?: Record<string, unknown>
@@ -220,5 +245,7 @@ export interface SSEEvent {
   /** 覆盖整块画布的底板，前端需下沉 zIndex */
   isBackground?: boolean
   patch?: StreamPatch
+  /** progress：流式绘制中已创建的图元数 */
+  created?: number
   metrics?: StreamMetrics
 }

@@ -17,6 +17,21 @@ export interface ZOrderOp {
   ids: string[]
 }
 
+/** create_elements 在模型仍输出参数时已逐项创建的图元统计，最终调用时合并 */
+export interface StreamedCreateBatch {
+  defaults: Rec
+  batchId?: string
+  /** 已处理（无论成败）的 elements 下标 */
+  processed: Set<number>
+  byType: Record<string, number>
+  failed: { i: number, error: string }[]
+  createdItems: number
+  createdElements: number
+  defaultedAppearance: number
+  /** 已创建图元的 key，批次重复时用于撤销 */
+  elementKeys: string[]
+}
+
 export interface SessionState {
   editorType: EditorType
   workingElements: Rec[]
@@ -43,6 +58,8 @@ export interface SessionState {
   sourceImage?: { width: number, height: number }
   /** create_elements 的 batchId → 上次结果，重试同一批次时直接返回，不重复创建 */
   batchResults?: Record<string, string>
+  /** tool_call id → 流内已逐项创建的 create_elements 批次，最终调用时取走 */
+  streamedBatches?: Map<string, StreamedCreateBatch>
   /** 目标不明确时向用户的提问，设置后本轮结束 */
   question?: AgentQuestion
   /** 流式绘制用的画布信息；最终以 assemble 结果为准 */
@@ -55,6 +72,8 @@ export interface ToolExecContext {
   session: SessionState
   onStep: (step: AgentStep) => void
   emit: (event: SSEEvent) => void
+  /** 模型 tool_call 的 id；MCP 等非模型调用为空 */
+  toolCallId?: string
 }
 
 export type ToolHandler = (ctx: ToolExecContext) => string

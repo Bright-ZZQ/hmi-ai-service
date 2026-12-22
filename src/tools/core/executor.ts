@@ -35,11 +35,12 @@ export function executeToolCall(
   session: SessionState,
   onStep: (step: AgentStep) => void,
   emit: (event: SSEEvent) => void,
+  toolCallId?: string,
 ): string {
   const handler = TOOL_HANDLERS[name]
   if (!handler) return JSON.stringify({ error: `未知工具: ${name}` })
   try {
-    return handler({ name, args, session, onStep, emit })
+    return handler({ name, args, session, onStep, emit, toolCallId })
   } catch (error) {
     // 单个工具参数异常不应中断整轮生成，把错误回传给模型让其修正后重试
     const message = error instanceof Error ? error.message : String(error)

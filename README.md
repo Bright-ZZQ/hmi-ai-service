@@ -65,3 +65,5 @@ pnpm dev
 ```
 
 `editorType` 可选 `display`（图纸）或 `symbol`（图符）。编辑已有内容时传入 `currentJson`。接口通过 SSE 返回绘制进度和最终 JSON。
+
+按参考图还原时传入 `images`（最多 4 张，元素为 data URL / http(s) 地址，或 `{ "url": "...", "width": 1920, "height": 1080 }`；也兼容单图字段 `image: { dataUrl, width, height }`）；此时 `prompt` 可省略。图片随用户消息直接交给多模态模型，由模型自行识别并调用绘图工具，服务端不做额外图像处理；模型需支持图片输入。

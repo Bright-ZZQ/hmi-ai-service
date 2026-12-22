@@ -17,12 +17,14 @@
 
 ## 浏览器 HMI 编辑器实测
 
-以下字段和方法是总流程图案例的版本线索，需在当前编辑器用样件复核。优先用产品提供的导入入口或原生模型接口。有些版本只显示导出。仅在当前工具允许且该版本确实暴露应用自身模型接口时，才通过该接口载入。
+以下字段和方法是总流程图案例的版本线索，需在当前编辑器用样件复核。优先用产品提供的导入入口：用 Computer Use 点开编辑器的导入或打开文件入口，选择生成的 JSON，载入后核对。有些版本只显示导出。仅在当前工具允许且该版本确实暴露应用自身模型接口时，才通过该接口载入。
 
 | 项目 | 已验证的格式或行为 |
 | --- | --- |
 | 图纸模型 | 根对象为 `document`，图元在 `document.elements`。画幅及背景取自 `pageProperty`。样件同时含 `width/height` 和 `pageWidth/pageHeight`，生成新画幅时保持两对值一致。 |
 | 管道 | `Pipeline.polygon` 保存有序折点。参考样件的虚线用底层描边 `bgStroke`、`bgStrokeWidth`、`bgDash` 和 `borderStyle: 2`，关闭前景线 `fgEnabled`，再检查虚线间隙。 |
+| 折线与直线 | 以下字段取自本平台绘图工具对 `Polyline`、`Line` 的输出，尚未在总流程图案例的编辑器里用样件验证，批量使用前先小批载入并回读。`Polyline` 用 `polygon` 保存有序顶点并带 `close: false`；`Line` 用 `line` 保存两个端点。两者都用 `borderColor`、`borderWidth` 设线色和线宽，`borderStyle` 设线型（0 实线、1 虚线、2 点线），填充为透明。`Line` 还有 `startArrowType`、`endArrowType`（0 到 8）及箭头大小。水平或竖直线的宽或高退化为 0，写入时至少保留 1 像素。 |
+| 渐变颜色 | 颜色对象写作 `{startColor, endColor, gradientMode, centerX, centerY}`。`gradientMode` 是渐变类型，`centerX`、`centerY`（0 到 1）是渐变起点在包围盒中的位置，三者缺一都不显示渐变。渲染按 `[0, endColor, 1, startColor]`，即 JSON 的 `endColor` 出现在渐变起点。场景里用渐变简写生成，见 [批量生成脚本](batch-script.md)。 |
 | 文字与组合 | `Text.text` 使用 UTF-8 的 Base64 编码。编辑器旋转 90° 的样件同时写入 `roateAngle`、旋转后的 `localRect` 四角和中心 `roatePos`，宽高仍为旋转前的值。组合以 `pId` 指向父件 `id`，子件坐标沿用图纸坐标，在组内校对叠放顺序。 |
 | 原生按钮 | 样件为按钮库的 `NodeSymbol`，带 `hmi.type: Button`。复用样件的库路径与基础尺寸。在 `dataBind` 设置 `button.text` 和 `button.text.pressed`。若要匹配高亮导航样式，可对照样件的 `button.background.default`。等图符加载完成、按钮可见且两态文字确认后再保存。 |
 | 模型载入 | 用 `window.__hmi_editor.tabs.current` 获取当前图纸，以 `core.data` 核对身份。`editor.dataManager.deserialize(jsonText)` 会重建画布，`core.graphView.toJson()` 可回读。调用前在画布空白处取消选中。3# 产线案例中，临时图元仍选中时重建报错，随后回读也失败。若出现这种状态，先核对已保存和未保存的内容，必要时重开同一图纸再载入。若重建后仅 `document.code` 被清空且资源身份吻合，该版本可用 `core.graphView.stage.setStore('code', originalCode)` 恢复原编码，再回读确认。身份有其他差异时暂缓保存。 |

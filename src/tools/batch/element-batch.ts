@@ -8,10 +8,10 @@
 import { SHAPE_TOOLS } from '../shape'
 import { PIPE_REVIEW_HINT } from '../shape/handlers'
 import { handleUpdateElement } from '../edit/handlers'
-import { emitDelete, fail, ok, parseJsonArg, readFilter, recordStep, resolveTargetIndices, toStringList } from '../core/context'
-import type { Rec, ToolHandler } from '../core/context'
+import { emitDelete, fail, getElementKey, ok, parseJsonArg, readFilter, recordStep, resolveTargetIndices, toStringList } from '../core/context'
+import type { Rec, SessionState, StreamedCreateBatch, ToolExecContext, ToolHandler } from '../core/context'
 import { isRecord } from '../lib/element-lookup'
-import type { EditorType } from '../../types'
+import type { EditorType, SSEEvent } from '../../types'
 import { DISPLAY_ELEMENT_TYPES, MAX_BATCH_ITEMS, SYMBOL_ELEMENT_TYPES } from './definitions.elements'
 
 const MAX_REPORTED_FAILURES = 30
@@ -222,67 +222,151 @@ function failWith(error: string, failed: ItemFailure[]): string {
 // create_elements
 // ============================================================
 
+function newTally(defaults: Rec, batchId?: string): StreamedCreateBatch {
+  return {
+    defaults,
+    batchId,
+    processed: new Set(),
+    byType: {},
+    failed: [],
+    createdItems: 0,
+    createdElements: 0,
+    defaultedAppearance: 0,
+    elementKeys: [],
+  }
+}
+
+/** 创建 elements 中的一项并累计统计；单项失败只记录，不影响其余项 */
+function createOne(
+  session: SessionState,
+  emit: (event: SSEEvent) => void,
+  item: unknown,
+  i: number,
+  defaults: Rec,
+  tally: StreamedCreateBatch,
+): void {
+  tally.processed.add(i)
+  if (!isRecord(item)) {
+    tally.failed.push({ i, error: '每项必须是对象' })
+    return
+  }
+  const translated = translateItem(session.editorType, item, defaults)
+  if ('error' in translated) {
+    tally.failed.push({ i, error: translated.error })
+    return
+  }
+  const invalid = translated.calls.map(missingRequired).find(Boolean)
+  if (invalid) {
+    tally.failed.push({ i, error: invalid })
+    return
+  }
+  for (const call of translated.calls) {
+    const tool = SHAPE_BY_NAME.get(call.tool)!
+    let error: string | undefined
+    try {
+      error = errorOf(tool.handler({ name: call.tool, args: call.args, session, onStep: noop, emit }))
+    } catch (thrown) {
+      error = `${call.tool} 执行失败: ${thrown instanceof Error ? thrown.message : String(thrown)}`
+    }
+    if (error) {
+      tally.failed.push({ i, error })
+      return
+    }
+    const element = session.workingElements[session.workingElements.length - 1]
+    const type = String(element?.type ?? element?.className ?? 'unknown')
+    tally.byType[type] = (tally.byType[type] ?? 0) + 1
+    tally.createdElements++
+    if (element) tally.elementKeys.push(getElementKey(element))
+  }
+  tally.createdItems++
+  if (translated.defaultedAppearance) tally.defaultedAppearance++
+}
+
+/**
+ * 模型还在输出 create_elements 参数时，开始一个流内批次。
+ * 返回 false 表示不应流式创建（如 batchId 已执行过），由最终调用按原逻辑处理。
+ */
+export function beginStreamedCreate(session: SessionState, toolCallId: string, defaults: Rec, batchId?: string): boolean {
+  if (!toolCallId) return false
+  if (batchId && session.batchResults?.[batchId]) return false
+  session.streamedBatches ??= new Map()
+  session.streamedBatches.set(toolCallId, newTally(defaults, batchId))
+  return true
+}
+
+/** 流内创建 elements 的一项并立即推送；返回已创建图元数，未开启流内批次时返回 -1 */
+export function streamCreateItem(
+  session: SessionState,
+  emit: (event: SSEEvent) => void,
+  toolCallId: string,
+  index: number,
+  item: unknown,
+): number {
+  const tally = session.streamedBatches?.get(toolCallId)
+  if (!tally || index >= MAX_BATCH_ITEMS || tally.processed.has(index)) return -1
+  // 单个创建工具各自记录的步骤在最终调用时合并为一条
+  const stepsBefore = session.steps.length
+  createOne(session, emit, item, index, tally.defaults, tally)
+  session.steps.splice(stepsBefore)
+  return tally.createdElements
+}
+
+/** 流内批次发现重复提交的 batchId 时，撤销已推送的图元 */
+function undoStreamed(ctx: ToolExecContext, tally: StreamedCreateBatch): void {
+  const keys = new Set(tally.elementKeys)
+  const elements = ctx.session.workingElements
+  for (let i = elements.length - 1; i >= 0 && keys.size > 0; i--) {
+    const key = getElementKey(elements[i])
+    if (!keys.has(key)) continue
+    emitDelete(ctx, elements[i])
+    elements.splice(i, 1)
+    keys.delete(key)
+  }
+}
+
 const handleCreateElements: ToolHandler = (ctx) => {
   const { session, args } = ctx
+  const streamed = ctx.toolCallId ? session.streamedBatches?.get(ctx.toolCallId) : undefined
+  if (ctx.toolCallId) session.streamedBatches?.delete(ctx.toolCallId)
+
   const batchId = typeof args.batchId === 'string' && args.batchId.trim() ? args.batchId.trim() : undefined
   const previous = batchId ? session.batchResults?.[batchId] : undefined
   if (previous) {
+    if (streamed) undoStreamed(ctx, streamed)
     return JSON.stringify({ ...JSON.parse(previous), duplicate: true, message: `batchId "${batchId}" 已执行过，未重复创建` })
   }
 
-  const read = readList(args.elements, 'elements')
-  if ('error' in read) return fail(read.error)
+  // 参数被截断 / 无法解析时，已流内创建的图元保留，只告知模型从哪一项继续
+  let list: unknown[] = []
+  let truncated = false
+  if (streamed && args.elements === undefined) {
+    truncated = true
+  } else {
+    const read = readList(args.elements, 'elements')
+    if ('error' in read) {
+      if (!streamed || streamed.processed.size === 0) return fail(read.error)
+      truncated = true
+    } else {
+      list = read.list
+    }
+  }
   const parsedDefaults = parseJsonArg(args.defaults)
   if ('error' in parsedDefaults) return fail(`defaults ${parsedDefaults.error}`)
   if (parsedDefaults.value !== undefined && !isRecord(parsedDefaults.value)) return fail('defaults 必须是按 type 分组的对象')
-  const defaults = (parsedDefaults.value ?? {}) as Rec
+  const defaults = (parsedDefaults.value ?? streamed?.defaults ?? {}) as Rec
 
   const stepsBefore = session.steps.length
-  const byType: Record<string, number> = {}
-  const failed: ItemFailure[] = []
-  let createdItems = 0
-  let createdElements = 0
-  let defaultedAppearance = 0
-
-  read.list.forEach((item, i) => {
-    if (!isRecord(item)) {
-      failed.push({ i, error: '每项必须是对象' })
-      return
-    }
-    const translated = translateItem(session.editorType, item, defaults)
-    if ('error' in translated) {
-      failed.push({ i, error: translated.error })
-      return
-    }
-    const invalid = translated.calls.map(missingRequired).find(Boolean)
-    if (invalid) {
-      failed.push({ i, error: invalid })
-      return
-    }
-    for (const call of translated.calls) {
-      const tool = SHAPE_BY_NAME.get(call.tool)!
-      let error: string | undefined
-      try {
-        error = errorOf(tool.handler({ name: call.tool, args: call.args, session, onStep: noop, emit: ctx.emit }))
-      } catch (thrown) {
-        error = `${call.tool} 执行失败: ${thrown instanceof Error ? thrown.message : String(thrown)}`
-      }
-      if (error) {
-        failed.push({ i, error })
-        return
-      }
-      const element = session.workingElements[session.workingElements.length - 1]
-      const type = String(element?.type ?? element?.className ?? 'unknown')
-      byType[type] = (byType[type] ?? 0) + 1
-      createdElements++
-    }
-    createdItems++
-    if (translated.defaultedAppearance) defaultedAppearance++
+  const tally = streamed ?? newTally(defaults, batchId)
+  list.forEach((item, i) => {
+    if (!tally.processed.has(i)) createOne(session, ctx.emit, item, i, defaults, tally)
   })
+  const { byType, failed, createdItems, createdElements, defaultedAppearance } = tally
+  if (truncated && tally.processed.size === 0) return fail('elements 缺失或 JSON 不完整（可能被截断），请缩小批次后重新提交')
+  const total = truncated ? tally.processed.size : list.length
 
   // 单个创建工具各自记录的步骤合并为一条，避免步骤列表随图元数量膨胀
   session.steps.splice(stepsBefore)
-  if (createdItems === 0) return failWith(`全部 ${read.list.length} 项创建失败，请按 failed 中的原因修正后重新提交`, failed)
+  if (createdItems === 0) return failWith(`全部 ${total} 项创建失败，请按 failed 中的原因修正后重新提交`, failed)
   recordStep(ctx, `已批量创建 ${createdElements} 个图元${failed.length ? `（${failed.length} 项失败）` : ''}`)
 
   const notes: string[] = []
@@ -297,11 +381,14 @@ const handleCreateElements: ToolHandler = (ctx) => {
     ...(failed.length > 0 ? { failedCount: failed.length, failed: failed.slice(0, MAX_REPORTED_FAILURES) } : {}),
     ...(notes.length > 0 ? { notes } : {}),
     ...(pipes > 0 && session.sourceImage ? { hint: `本批创建了 ${pipes} 条管道。${PIPE_REVIEW_HINT}` } : {}),
-    message: failed.length > 0
-      ? '失败项未创建，按 failed 中的原因修正后只重新提交失败项'
-      : `继续创建其余图元，全部完成后调用 ${session.editorType === 'display' ? 'assemble_display' : 'assemble_symbol'}`,
+    ...(truncated ? { truncated: true, processedItems: total } : {}),
+    message: truncated
+      ? `提交的 JSON 不完整（可能被截断或超限），前 ${total} 项（下标 0~${total - 1}）已处理，请只提交其余图元，不要重复前面的项，并缩小每批数量`
+      : failed.length > 0
+        ? '失败项未创建，按 failed 中的原因修正后只重新提交失败项'
+        : `继续创建其余图元，全部完成后调用 ${session.editorType === 'display' ? 'assemble_display' : 'assemble_symbol'}`,
   })
-  if (batchId) session.batchResults = { ...session.batchResults, [batchId]: result }
+  if (batchId && !truncated) session.batchResults = { ...session.batchResults, [batchId]: result }
   return result
 }
 
